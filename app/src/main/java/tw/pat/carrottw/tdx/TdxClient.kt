@@ -345,7 +345,7 @@ class TdxClient(
                 val dist = GeoUtils.haversineMeters(userLat, userLon, pos.first, pos.second)
                 out += RoadAlert(
                     id = id,
-                    sourceLabel = "$sourceLabel事件",
+                    sourceLabel = "${sourceLabel}事件",
                     title = title,
                     description = desc.ifBlank { title },
                     roadName = roadName,
