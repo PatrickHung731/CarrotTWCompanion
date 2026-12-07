@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">台灣路況車機搭檔</string>
+    <string name="share_activity_label">傳送至車機導航</string>
+    <string name="tab_alerts">路況預警</string>
+    <string name="tab_parking">附近停車</string>
+    <string name="tab_nav">車機導航</string>
+    <string name="tab_settings">設定</string>
+</resources>

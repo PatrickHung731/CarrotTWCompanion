@@ -1,0 +1,14 @@
+.env
+.env.*
+*.env
+local.properties
+*.keystore
+*.jks
+.gradle/
+build/
+app/build/
+dist/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
