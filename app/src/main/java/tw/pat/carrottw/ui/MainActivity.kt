@@ -1,11 +1,17 @@
 package tw.pat.carrottw.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -32,6 +38,7 @@ import tw.pat.carrottw.model.ParkingSpot
 import tw.pat.carrottw.service.AlertRepository
 import tw.pat.carrottw.service.TrafficAlertService
 import tw.pat.carrottw.tdx.TdxClient
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var repo: AlertRepository
@@ -50,11 +57,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etCommaIp: EditText
     private lateinit var etTdxClientId: EditText
     private lateinit var etTdxClientSecret: EditText
+    private lateinit var etCwaApiKey: EditText
     private lateinit var etAlertRadius: EditText
     private lateinit var swTtsEnabled: SwitchMaterial
+    private lateinit var swSameDirectionOnly: SwitchMaterial
+    private lateinit var swWeatherEnabled: SwitchMaterial
+    private lateinit var swCarAudioRouting: SwitchMaterial
     private lateinit var swCmsEnabled: SwitchMaterial
     private lateinit var btnSaveSettings: MaterialButton
     private lateinit var tvTestResult: TextView
+
+    private var previewTts: TextToSpeech? = null
+    private var previewFocusReq: AudioFocusRequest? = null
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -94,8 +108,12 @@ class MainActivity : AppCompatActivity() {
         etCommaIp = findViewById(R.id.etCommaIp)
         etTdxClientId = findViewById(R.id.etTdxClientId)
         etTdxClientSecret = findViewById(R.id.etTdxClientSecret)
+        etCwaApiKey = findViewById(R.id.etCwaApiKey)
         etAlertRadius = findViewById(R.id.etAlertRadius)
         swTtsEnabled = findViewById(R.id.swTtsEnabled)
+        swSameDirectionOnly = findViewById(R.id.swSameDirectionOnly)
+        swWeatherEnabled = findViewById(R.id.swWeatherEnabled)
+        swCarAudioRouting = findViewById(R.id.swCarAudioRouting)
         swCmsEnabled = findViewById(R.id.swCmsEnabled)
         btnSaveSettings = findViewById(R.id.btnSaveSettings)
         tvTestResult = findViewById(R.id.tvTestResult)
@@ -224,8 +242,12 @@ class MainActivity : AppCompatActivity() {
             repo.prefs.commaIp = etCommaIp.text.toString()
             repo.prefs.tdxClientId = etTdxClientId.text.toString()
             repo.prefs.tdxClientSecret = etTdxClientSecret.text.toString()
-            repo.prefs.alertRadiusMeters = etAlertRadius.text.toString().toIntOrNull() ?: 5000
+            repo.prefs.cwaApiKey = etCwaApiKey.text.toString()
+            repo.prefs.alertRadiusMeters = etAlertRadius.text.toString().toIntOrNull() ?: 9000
             repo.prefs.ttsEnabled = swTtsEnabled.isChecked
+            repo.prefs.sameDirectionOnly = swSameDirectionOnly.isChecked
+            repo.prefs.weatherEnabled = swWeatherEnabled.isChecked
+            repo.prefs.carAudioRoutingEnabled = swCarAudioRouting.isChecked
             repo.prefs.cmsEnabled = swCmsEnabled.isChecked
             Toast.makeText(this, "設定已儲存（僅存本機）", Toast.LENGTH_SHORT).show()
         }
@@ -250,6 +272,22 @@ class MainActivity : AppCompatActivity() {
                 val status = repo.commaClient.getDestination(ip, repo.prefs.commaPort)
                 tvTestResult.text = status.message
             }
+        }
+
+        findViewById<MaterialButton>(R.id.btnTestCwa).setOnClickListener {
+            val key = etCwaApiKey.text.toString()
+            lifecycleScope.launch {
+                tvTestResult.text = "正在測試中央氣象署 API..."
+                val r = repo.cwaClient.testConnection(key)
+                tvTestResult.text = r.fold(
+                    onSuccess = { it },
+                    onFailure = { "氣象署測試失敗：${it.message}" }
+                )
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnTestVoice).setOnClickListener {
+            speakNavigationPreview(swCarAudioRouting.isChecked)
         }
     }
 
@@ -397,9 +435,88 @@ class MainActivity : AppCompatActivity() {
         etCommaIp.setText(repo.prefs.commaIp)
         etTdxClientId.setText(repo.prefs.tdxClientId)
         etTdxClientSecret.setText(repo.prefs.tdxClientSecret)
+        etCwaApiKey.setText(repo.prefs.cwaApiKey)
         etAlertRadius.setText(repo.prefs.alertRadiusMeters.toString())
         swTtsEnabled.isChecked = repo.prefs.ttsEnabled
+        swSameDirectionOnly.isChecked = repo.prefs.sameDirectionOnly
+        swWeatherEnabled.isChecked = repo.prefs.weatherEnabled
+        swCarAudioRouting.isChecked = repo.prefs.carAudioRoutingEnabled
         swCmsEnabled.isChecked = repo.prefs.cmsEnabled
+    }
+
+    private fun speakNavigationPreview(useNavChannel: Boolean) {
+        tvTestResult.text = "正在初始化繁中語音測試（${if (useNavChannel) "導航語音通道" else "一般媒體通道"}）..."
+        previewTts?.stop()
+        previewTts?.shutdown()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        previewFocusReq?.let { am?.abandonAudioFocusRequest(it) }
+        previewFocusReq = null
+
+        val usage = if (useNavChannel) {
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
+        val attrs = AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        previewTts = TextToSpeech(this) { status ->
+            runOnUiThread {
+                if (status != TextToSpeech.SUCCESS) {
+                    tvTestResult.text = "語音引擎初始化失敗（請檢查手機系統 TTS 設定）"
+                    return@runOnUiThread
+                }
+                val tts = previewTts ?: return@runOnUiThread
+                val langRes = tts.setLanguage(Locale.TRADITIONAL_CHINESE)
+                if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tvTestResult.text = "手機尚未安裝繁體中文語音資料，請到系統「文字轉語音輸出」下載中文語音"
+                    return@runOnUiThread
+                }
+                tts.setAudioAttributes(attrs)
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        previewFocusReq?.let { am?.abandonAudioFocusRequest(it) }
+                        previewFocusReq = null
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        previewFocusReq?.let { am?.abandonAudioFocusRequest(it) }
+                        previewFocusReq = null
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        previewFocusReq?.let { am?.abandonAudioFocusRequest(it) }
+                        previewFocusReq = null
+                    }
+                })
+                if (useNavChannel && am != null) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    previewFocusReq = req
+                    am.requestAudioFocus(req)
+                }
+                tts.speak(
+                    "台灣路況車機搭檔語音測試，前方三公里同方向國道事故，請注意車前狀況",
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "voice_preview_${System.currentTimeMillis()}"
+                )
+                tvTestResult.text = "已送出測試語音（${if (useNavChannel) "導航語音通道 / 支援車美仕混音" else "一般媒體通道"}）"
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        previewTts?.stop()
+        previewTts?.shutdown()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        previewFocusReq?.let { am?.abandonAudioFocusRequest(it) }
+        previewFocusReq = null
+        super.onDestroy()
     }
 
     private fun ensurePermissionsAndStart() {

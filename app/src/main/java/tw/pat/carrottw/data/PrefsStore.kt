@@ -24,8 +24,12 @@ class PrefsStore(context: Context) {
         get() = prefs.getString("tdx_client_secret", "") ?: ""
         set(value) { prefs.edit().putString("tdx_client_secret", value.trim()).apply() }
 
+    var cwaApiKey: String
+        get() = prefs.getString("cwa_api_key", "") ?: ""
+        set(value) { prefs.edit().putString("cwa_api_key", value.trim()).apply() }
+
     var alertRadiusMeters: Int
-        get() = prefs.getInt("alert_radius_m", 5000).coerceIn(500, 30_000)
+        get() = prefs.getInt("alert_radius_m", 9000).coerceIn(500, 30_000)
         set(value) { prefs.edit().putInt("alert_radius_m", value.coerceIn(500, 30_000)).apply() }
 
     var ttsEnabled: Boolean
@@ -35,6 +39,18 @@ class PrefsStore(context: Context) {
     var cmsEnabled: Boolean
         get() = prefs.getBoolean("cms_enabled", true)
         set(value) { prefs.edit().putBoolean("cms_enabled", value).apply() }
+
+    var sameDirectionOnly: Boolean
+        get() = prefs.getBoolean("same_direction_only", true)
+        set(value) { prefs.edit().putBoolean("same_direction_only", value).apply() }
+
+    var weatherEnabled: Boolean
+        get() = prefs.getBoolean("weather_enabled", true)
+        set(value) { prefs.edit().putBoolean("weather_enabled", value).apply() }
+
+    var carAudioRoutingEnabled: Boolean
+        get() = prefs.getBoolean("car_audio_routing", true)
+        set(value) { prefs.edit().putBoolean("car_audio_routing", value).apply() }
 
     fun getHistory(): List<CommaDestination> {
         val raw = prefs.getString("dest_history_json", "[]") ?: "[]"

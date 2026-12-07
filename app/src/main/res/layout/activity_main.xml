@@ -363,7 +363,27 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="預警距離半徑（公尺，例如 5000 = 5 公里）"
+                    android:text="中央氣象署 CWA 授權碼（僅存本機，選填）"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/etCwaApiKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="4dp"
+                    android:background="@color/bg_card"
+                    android:hint="輸入 CWA-xxxxxxxx-... 授權碼"
+                    android:inputType="textPassword"
+                    android:paddingHorizontal="10dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="預警距離半徑（公尺，國道建議 8000–10000，預設 9000）"
                     android:textColor="@color/text_primary"
                     android:textSize="14sp" />
 
@@ -373,7 +393,7 @@
                     android:layout_height="44dp"
                     android:layout_marginTop="4dp"
                     android:background="@color/bg_card"
-                    android:hint="5000"
+                    android:hint="9000"
                     android:inputType="number"
                     android:paddingHorizontal="10dp"
                     android:textColor="@color/text_primary"
@@ -386,6 +406,33 @@
                     android:layout_marginTop="10dp"
                     android:checked="true"
                     android:text="開啟繁中語音播報預警（TTS）"
+                    android:textColor="@color/text_primary" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/swSameDirectionOnly"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:checked="true"
+                    android:text="僅播報同方向國道／省道事件（濾除對向）"
+                    android:textColor="@color/text_primary" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/swWeatherEnabled"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:checked="true"
+                    android:text="開啟中央氣象署大雨／濃霧／強風特報"
+                    android:textColor="@color/text_primary" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/swCarAudioRouting"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:checked="true"
+                    android:text="使用導航語音通道（支援車美仕藍牙／Android Auto 混音）"
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
@@ -426,6 +473,30 @@
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
                         android:text="測試車機連線" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTestCwa"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_weight="1"
+                        android:text="測試氣象署連線" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnTestVoice"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="46dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="測試車用喇叭語音" />
                 </LinearLayout>
 
                 <TextView

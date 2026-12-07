@@ -61,4 +61,22 @@ class GeoUtilsTest {
         assertEquals("Taichung", TaiwanCityResolver.resolve(24.1477, 120.6736).code)
         assertEquals("Kaohsiung", TaiwanCityResolver.resolve(22.6273, 120.3014).code)
     }
+
+    @Test
+    fun isDirectionCompatible_filtersOppositeDirectionButKeepsSameOrUnknown() {
+        // Heading North (0 deg) at 100 km/h
+        assertTrue(GeoUtils.isDirectionCompatible(0f, 100f, "北向", "國道1號北上事故"))
+        assertFalse(GeoUtils.isDirectionCompatible(0f, 100f, "南向", "國道1號南下事故"))
+        // Heading South (180 deg) at 90 km/h
+        assertTrue(GeoUtils.isDirectionCompatible(180f, 90f, "南下"))
+        assertFalse(GeoUtils.isDirectionCompatible(180f, 90f, "北上"))
+        // Bidirectional or unknown direction must fail-open (retain)
+        assertTrue(GeoUtils.isDirectionCompatible(0f, 100f, "雙向", "雙向施工"))
+        assertTrue(GeoUtils.isDirectionCompatible(0f, 100f, "", "散落物阻礙車道"))
+        // Stationary / slow -> retain all
+        assertTrue(GeoUtils.isDirectionCompatible(0f, 5f, "南向"))
+        // CMS ID suffix fallback
+        assertFalse(GeoUtils.isDirectionCompatible(0f, 90f, "", "事故回堵", "CMS-CMS-N1-S-12.500-M"))
+        assertTrue(GeoUtils.isDirectionCompatible(0f, 90f, "", "事故回堵", "CMS-CMS-N1-N-12.500-M"))
+    }
 }

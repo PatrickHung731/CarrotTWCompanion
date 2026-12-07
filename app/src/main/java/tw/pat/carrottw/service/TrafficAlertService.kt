@@ -13,10 +13,14 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +48,8 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
     private var pollingJob: Job? = null
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
+    private var audioManager: AudioManager? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -68,6 +74,7 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         repo = AlertRepository.get(this)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         createNotificationChannels()
         tts = TextToSpeech(this, this)
     }
@@ -76,6 +83,46 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             val res = tts?.setLanguage(Locale.TRADITIONAL_CHINESE)
             ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            tts?.setAudioAttributes(buildSpeechAudioAttributes())
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { abandonSpeechAudioFocus() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { abandonSpeechAudioFocus() }
+                override fun onError(utteranceId: String?, errorCode: Int) { abandonSpeechAudioFocus() }
+            })
+        }
+    }
+
+    private fun buildSpeechAudioAttributes(): AudioAttributes {
+        val usage = if (repo.prefs.carAudioRoutingEnabled) {
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
+        return AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    private fun requestSpeechAudioFocus(attrs: AudioAttributes) {
+        val am = audioManager ?: return
+        if (!repo.prefs.carAudioRoutingEnabled) return
+        activeFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener { }
+            .build()
+        activeFocusRequest = req
+        am.requestAudioFocus(req)
+    }
+
+    private fun abandonSpeechAudioFocus() {
+        val am = audioManager ?: return
+        activeFocusRequest?.let {
+            am.abandonAudioFocusRequest(it)
+            activeFocusRequest = null
         }
     }
 
@@ -146,8 +193,12 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
     private suspend fun pollOnce() {
         val cid = repo.prefs.tdxClientId
         val csec = repo.prefs.tdxClientSecret
-        if (cid.isBlank() || csec.isBlank()) {
-            repo.updateStatusOnly("請先在「設定」填入 TDX Client Id 與 Secret")
+        val cwaKey = repo.prefs.cwaApiKey
+        val tdxConfigured = cid.isNotBlank() && csec.isNotBlank()
+        val cwaConfigured = cwaKey.isNotBlank() && repo.prefs.weatherEnabled
+
+        if (!tdxConfigured && !cwaConfigured) {
+            repo.updateStatusOnly("請先在「設定」填入 TDX 金鑰或氣象署授權碼")
             return
         }
         val loc = repo.state.value.location
@@ -158,42 +209,81 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
         val city = TaiwanCityResolver.resolve(loc.latitude, loc.longitude)
         val radiusM = repo.prefs.alertRadiusMeters.toDouble()
         val includeCms = repo.prefs.cmsEnabled
+        val sameDir = repo.prefs.sameDirectionOnly
 
-        try {
-            repo.updateStatusOnly("正在查詢 ${city.nameZh}、國道與省道路況...", repo.tdxClient.currentBackoffMessage())
-            val alerts = repo.tdxClient.fetchRoadAlerts(
-                clientId = cid,
-                clientSecret = csec,
-                userLat = loc.latitude,
-                userLon = loc.longitude,
-                userBearingDeg = loc.bearingDeg,
-                userSpeedKmh = loc.speedKmh,
-                cityCode = city.code,
-                radiusMeters = radiusM,
-                includeCms = includeCms
-            )
-            val statusText = "${city.nameZh}｜半徑 ${radiusM.toInt() / 1000} km 內共 ${alerts.size} 筆路況"
-            repo.updateAlerts(alerts, statusText, null)
-            updateForegroundNotification(statusText)
-            announceTopAlerts(alerts)
-        } catch (e: TdxClient.RateLimitException) {
-            repo.updateStatusOnly("暫緩輪詢：${e.message}", e.message)
-        } catch (e: Exception) {
-            repo.updateStatusOnly("路況更新失敗：${e.message ?: e.javaClass.simpleName}")
+        val combinedAlerts = mutableListOf<RoadAlert>()
+        val notes = mutableListOf<String>()
+        var backoffMsg: String? = null
+
+        repo.updateStatusOnly("正在查詢 ${city.nameZh}、國道／省道與氣象特報...", repo.tdxClient.currentBackoffMessage())
+
+        if (tdxConfigured) {
+            try {
+                combinedAlerts += repo.tdxClient.fetchRoadAlerts(
+                    clientId = cid,
+                    clientSecret = csec,
+                    userLat = loc.latitude,
+                    userLon = loc.longitude,
+                    userBearingDeg = loc.bearingDeg,
+                    userSpeedKmh = loc.speedKmh,
+                    cityCode = city.code,
+                    radiusMeters = radiusM,
+                    includeCms = includeCms,
+                    sameDirectionOnly = sameDir
+                )
+            } catch (e: TdxClient.RateLimitException) {
+                backoffMsg = e.message
+                notes += "TDX限流"
+            } catch (e: Exception) {
+                notes += "TDX失敗(${e.message ?: e.javaClass.simpleName})"
+            }
         }
+
+        if (cwaConfigured) {
+            try {
+                combinedAlerts += repo.cwaClient.fetchCountyWeatherAlerts(
+                    apiKey = cwaKey,
+                    cityNameZh = city.nameZh,
+                    userLat = loc.latitude,
+                    userLon = loc.longitude
+                )
+            } catch (e: Exception) {
+                notes += "氣象失敗(${e.message ?: e.javaClass.simpleName})"
+            }
+        }
+
+        val sorted = combinedAlerts
+            .distinctBy { it.id }
+            .sortedWith(compareByDescending<RoadAlert> { it.severity.rank }.thenBy { it.distanceMeters })
+        val dirTag = if (sameDir) "同向" else "雙向"
+        val noteSuffix = if (notes.isNotEmpty()) "｜${notes.joinToString("、")}" else ""
+        val statusText = "${city.nameZh}｜${dirTag}半徑 ${radiusM.toInt() / 1000} km 共 ${sorted.size} 筆$noteSuffix"
+        repo.updateAlerts(sorted, statusText, backoffMsg)
+        updateForegroundNotification(statusText)
+        announceTopAlerts(sorted)
     }
 
     private fun announceTopAlerts(alerts: List<RoadAlert>) {
         val candidates = alerts.filter { it.severity != AlertSeverity.INFO || it.distanceMeters <= 2000.0 }
-        val toNotify = candidates.filter { repo.shouldSpeakAlert(it.id) }.take(2)
+        val toNotify = candidates.filter {
+            val cooldown = if (it.id.startsWith("CWA-")) 1_800_000L else 600_000L
+            repo.shouldSpeakAlert(it.id, cooldownMs = cooldown)
+        }.take(2)
         if (toNotify.isEmpty()) return
 
         val spokenText = toNotify.joinToString("。") { alert ->
-            val dist = GeoUtils.formatDistance(alert.distanceMeters)
-            "前方 $dist ${alert.title}，${alert.description.take(45)}"
+            if (alert.id.startsWith("CWA-")) {
+                "氣象提醒，${alert.title}，視線或路面可能受影響，請隨時準備接管"
+            } else {
+                val dist = GeoUtils.formatDistance(alert.distanceMeters)
+                "前方 $dist ${alert.title}，${alert.description.take(45)}"
+            }
         }
 
         if (repo.prefs.ttsEnabled && ttsReady) {
+            val attrs = buildSpeechAudioAttributes()
+            tts?.setAudioAttributes(attrs)
+            requestSpeechAudioFocus(attrs)
             tts?.speak(spokenText, TextToSpeech.QUEUE_ADD, null, "alert_${System.currentTimeMillis()}")
         }
         postHazardNotification(toNotify.first())
@@ -207,11 +297,17 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val header = if (alert.id.startsWith("CWA-")) {
+            "${alert.sourceLabel}｜${alert.title}"
+        } else {
+            "${alert.sourceLabel}｜${GeoUtils.formatDistance(alert.distanceMeters)} ${alert.title}"
+        }
         val notif = NotificationCompat.Builder(this, CHANNEL_HAZARD)
             .setSmallIcon(R.drawable.ic_alert)
-            .setContentTitle("${alert.sourceLabel}｜${GeoUtils.formatDistance(alert.distanceMeters)} ${alert.title}")
+            .setContentTitle(header)
             .setContentText(alert.description)
             .setStyle(NotificationCompat.BigTextStyle().bigText(alert.description))
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(intent)
@@ -274,6 +370,7 @@ class TrafficAlertService : Service(), TextToSpeech.OnInitListener {
         }
         tts?.stop()
         tts?.shutdown()
+        abandonSpeechAudioFocus()
         repo.setServiceRunning(false, "預警服務已停止")
         serviceScope.cancel()
         super.onDestroy()

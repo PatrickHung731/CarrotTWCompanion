@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import okhttp3.OkHttpClient
 import tw.pat.carrottw.bridge.CommaClient
+import tw.pat.carrottw.cwa.CwaClient
 import tw.pat.carrottw.data.PrefsStore
 import tw.pat.carrottw.geo.TaiwanCityResolver
 import tw.pat.carrottw.model.AlertRuntimeState
@@ -20,6 +21,7 @@ class AlertRepository private constructor(context: Context) {
     val httpClient = OkHttpClient()
     val prefs = PrefsStore(appContext)
     val tdxClient = TdxClient(appContext, httpClient)
+    val cwaClient = CwaClient(appContext, httpClient)
     val commaClient = CommaClient(httpClient)
 
     private val _state = MutableStateFlow(AlertRuntimeState())
@@ -67,9 +69,13 @@ class AlertRepository private constructor(context: Context) {
         }
     }
 
-    fun shouldSpeakAlert(eventId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun shouldSpeakAlert(
+        eventId: String,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownMs: Long = 600_000L
+    ): Boolean {
         val last = spokenTimestamps[eventId]
-        if (last != null && nowMs - last < 600_000L) {
+        if (last != null && nowMs - last < cooldownMs) {
             return false
         }
         spokenTimestamps[eventId] = nowMs

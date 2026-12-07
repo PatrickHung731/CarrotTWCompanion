@@ -78,7 +78,8 @@ class TdxClient(
         userSpeedKmh: Float,
         cityCode: String,
         radiusMeters: Double,
-        includeCms: Boolean
+        includeCms: Boolean,
+        sameDirectionOnly: Boolean = true
     ): List<RoadAlert> {
         val all = mutableListOf<RoadAlert>()
         val freewayRaw = fetchJson(
@@ -128,6 +129,7 @@ class TdxClient(
 
         return all
             .filter { GeoUtils.isAheadOrNearby(userLat, userLon, userBearingDeg, userSpeedKmh, it.latitude, it.longitude, radiusMeters) }
+            .filter { !sameDirectionOnly || GeoUtils.isDirectionCompatible(userBearingDeg, userSpeedKmh, it.direction, it.description, it.id) }
             .distinctBy { it.id }
             .sortedWith(compareByDescending<RoadAlert> { it.severity.rank }.thenBy { it.distanceMeters })
     }
@@ -360,6 +362,13 @@ class TdxClient(
             return out
         }
 
+        private data class CmsMeta(
+            val lat: Double,
+            val lon: Double,
+            val roadName: String,
+            val direction: String
+        )
+
         fun parseCmsStaticAndLiveJson(
             staticJson: String,
             liveJson: String,
@@ -368,7 +377,7 @@ class TdxClient(
         ): List<RoadAlert> {
             val staticRoot = JSONObject(staticJson)
             val cmsArray = staticRoot.optJSONArray("CMSs") ?: return emptyList()
-            val posMap = HashMap<String, Triple<Double, Double, String>>(cmsArray.length())
+            val posMap = HashMap<String, CmsMeta>(cmsArray.length())
             for (i in 0 until cmsArray.length()) {
                 val c = cmsArray.optJSONObject(i) ?: continue
                 val id = c.optString("CMSID", "")
@@ -376,7 +385,9 @@ class TdxClient(
                 val lon = c.optDouble("PositionLon", Double.NaN)
                 if (id.isNotBlank() && GeoUtils.isValidCoord(lat, lon)) {
                     val road = c.optString("RoadName", "")
-                    posMap[id] = Triple(lat, lon, road)
+                    val rawDir = c.optString("RoadDirection", "").trim()
+                    val inferredDir = rawDir.ifBlank { inferDirectionLabelFromCmsId(id) }
+                    posMap[id] = CmsMeta(lat, lon, road, inferredDir)
                 }
             }
 
@@ -402,16 +413,16 @@ class TdxClient(
                 }
                 if (!hasHazardKeyword) continue
 
-                val dist = GeoUtils.haversineMeters(userLat, userLon, geo.first, geo.second)
+                val dist = GeoUtils.haversineMeters(userLat, userLon, geo.lat, geo.lon)
                 out += RoadAlert(
                     id = "CMS-$id",
                     sourceLabel = "國道CMS看板",
-                    title = if (geo.third.isNotBlank()) "${geo.third} 電子看板" else "國道電子看板",
+                    title = if (geo.roadName.isNotBlank()) "${geo.roadName} 電子看板" else "國道電子看板",
                     description = combinedText,
-                    roadName = geo.third,
-                    direction = "",
-                    latitude = geo.first,
-                    longitude = geo.second,
+                    roadName = geo.roadName,
+                    direction = geo.direction,
+                    latitude = geo.lat,
+                    longitude = geo.lon,
                     distanceMeters = dist,
                     severity = if (combinedText.contains("事故") || combinedText.contains("封閉") || combinedText.contains("散落")) {
                         AlertSeverity.CRITICAL
@@ -422,6 +433,17 @@ class TdxClient(
                 )
             }
             return out
+        }
+
+        private fun inferDirectionLabelFromCmsId(cmsId: String): String {
+            val m = Regex("""-(N|S|E|W)-""", RegexOption.IGNORE_CASE).find(cmsId)
+            return when (m?.groupValues?.get(1)?.uppercase()) {
+                "N" -> "北向"
+                "S" -> "南向"
+                "E" -> "東向"
+                "W" -> "西向"
+                else -> ""
+            }
         }
 
         fun parseParkingSpotsJson(

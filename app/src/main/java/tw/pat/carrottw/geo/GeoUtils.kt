@@ -78,6 +78,77 @@ object GeoUtils {
         return angularDiffDegrees(userBearingDeg.toDouble(), targetBearing) <= 65.0
     }
 
+    /**
+     * Filters out opposite-direction freeway/highway alerts when moving > 15 km/h with valid bearing.
+     * Bidirectional or unknown directions fail open (return true) for safety.
+     */
+    fun isDirectionCompatible(
+        userBearingDeg: Float?,
+        userSpeedKmh: Float,
+        eventDirection: String,
+        eventText: String = "",
+        eventId: String = ""
+    ): Boolean {
+        if (userSpeedKmh <= 15f || userBearingDeg == null || !userBearingDeg.isFinite()) {
+            return true
+        }
+        if (eventDirection.contains("雙向") || eventText.contains("雙向")) {
+            return true
+        }
+        val expectedBearing = inferCardinalDirection(eventDirection, eventText, eventId) ?: return true
+        return angularDiffDegrees(userBearingDeg.toDouble(), expectedBearing) < 120.0
+    }
+
+    fun inferCardinalDirection(
+        direction: String,
+        text: String = "",
+        eventId: String = ""
+    ): Double? {
+        val dir = direction.trim()
+        if (dir.isNotEmpty()) {
+            val isN = dir.contains("北") || dir.equals("N", ignoreCase = true)
+            val isS = dir.contains("南") || dir.equals("S", ignoreCase = true)
+            val isE = dir.contains("東") || dir.equals("E", ignoreCase = true)
+            val isW = dir.contains("西") || dir.equals("W", ignoreCase = true)
+            val count = listOf(isN, isS, isE, isW).count { it }
+            if (count == 1) {
+                return when {
+                    isN -> 0.0
+                    isE -> 90.0
+                    isS -> 180.0
+                    isW -> 270.0
+                    else -> null
+                }
+            }
+        }
+
+        if (text.isNotBlank()) {
+            val hasN = listOf("北向", "北上", "北行").any { text.contains(it) }
+            val hasS = listOf("南向", "南下", "南行").any { text.contains(it) }
+            val hasE = listOf("東向", "東行").any { text.contains(it) }
+            val hasW = listOf("西向", "西行").any { text.contains(it) }
+            val count = listOf(hasN, hasS, hasE, hasW).count { it }
+            if (count == 1) {
+                return when {
+                    hasN -> 0.0
+                    hasE -> 90.0
+                    hasS -> 180.0
+                    hasW -> 270.0
+                    else -> null
+                }
+            }
+        }
+
+        val idMatch = Regex("""-(N|S|E|W)-""", RegexOption.IGNORE_CASE).find(eventId)
+        return when (idMatch?.groupValues?.get(1)?.uppercase()) {
+            "N" -> 0.0
+            "E" -> 90.0
+            "S" -> 180.0
+            "W" -> 270.0
+            else -> null
+        }
+    }
+
     fun formatDistance(meters: Double): String {
         return if (meters < 1000.0) {
             "${meters.toInt()} m"
